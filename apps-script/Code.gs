@@ -3,7 +3,7 @@
 // script property, and attach a time-driven trigger (every 15 minutes) to triggerStocks.
 // See README, "Timing (Google Apps Script)".
 
-const STOCKS_REPO = "mzaiger/Stocks";   // your GitHub repo: owner/repo
+const STOCKS_REPO = "mzaiger/StocksCrypto";   // your GitHub repo: owner/repo
 
 // Your 15-minute trigger runs this one. It sends the event on EVERY tick, day and night, weekends and holidays included:
 // crypto never closes, so every run has crypto to do. The Python side (stocks.py, session_of) checks the real Eastern time and
