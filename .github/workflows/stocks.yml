@@ -44,6 +44,7 @@ jobs:
         env:
           FMP_Key: ${{ secrets.FMP_Key }}
           GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          COINGECKO_KEY: ${{ secrets.COINGECKO_KEY }}     # free CoinGecko Demo key (optional: empty = keyless)
           FORCE: ${{ (inputs.force || github.event.client_payload.force) && '1' || '0' }}
         run: python stocks.py run
 
