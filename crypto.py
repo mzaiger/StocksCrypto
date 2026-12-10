@@ -49,6 +49,8 @@ MIN_DVOL = float(os.environ.get("CRYPTO_MIN_DOLLAR_VOLUME", "5000000"))      # d
 MIN_MOVE = float(os.environ.get("CRYPTO_MIN_MOVE", "2"))                     # a coin counts as a gainer / loser once its 24-hour move is at least this many percent
 BUZZ_FILTER = os.environ.get("CRYPTO_BUZZ_FILTER", "all-crypto")             # ApeWisdom community filter
 BUZZ_PAGES = int(os.environ.get("CRYPTO_BUZZ_PAGES", "1"))                   # 100 tickers per page
+RANGES_PER_RUN = int(os.environ.get("COIN_RANGES_PER_RUN", "5" if CG_KEY else "2"))   # CoinGecko lookups per run for a coin's 52-week range: 5 with a Demo key, 2 without (0 = none)
+RANGE_TTL_DAYS = int(os.environ.get("COIN_RANGE_TTL_DAYS", "7"))            # how long a coin's 52-week range is remembered
 PROFILES_PER_RUN = int(os.environ.get("COIN_PROFILES_PER_RUN", "1"))         # CoinGecko lookups per run for a coin's website (0 = none)
 PROFILE_TTL_DAYS = int(os.environ.get("COIN_PROFILE_TTL_DAYS", "30"))        # how long a website is remembered
 PROFILE_RETRY_DAYS = int(os.environ.get("COIN_PROFILE_RETRY_DAYS", "14"))    # retry a coin that had no website after this
@@ -447,6 +449,7 @@ def build_board():
              "filters": {"min_market_cap": MIN_MCAP, "min_dollar_volume": MIN_DVOL, "min_move": MIN_MOVE, "coins": COINS},
              "sources": {k: bool(latest["ok"].get(k)) for k in ("g", "l", "a", "b")}, "coins": {}}
     profiles = read(STATE / "profiles.json", {})
+    ranges = read(STATE / "range.json", {})
     why_cache = read(STATE / "why.json", {})
     streaks = read(STATE / "trending.json", None)
     if streaks is None:
@@ -498,6 +501,7 @@ def build_board():
         pf, wy = profiles.get(sym) or {}, why_cache.get(sym) or {}
         st = {"n": r.get("n"), "p": r.get("p"), "c": r.get("c"), "rch": r.get("rch"), "v": r.get("v"), "mc": r.get("mc"), "mcr": r.get("mcr"),
               "img": r.get("img"), "id": r.get("id"), "m": r.get("m"), "m24": r.get("m24"),
+              "h52": (ranges.get(sym) or {}).get("h"), "l52": (ranges.get(sym) or {}).get("l"),
               "since": (streaks.get(sym) or {}).get("s") or iso(trending_since(appear[sym])), "web": pf.get("w"),
               "why": wy.get("d"), "why_t": wy.get("t") if wy.get("d") else None, "s": per}
         board["coins"][sym] = {k: v for k, v in st.items() if v is not None}
@@ -540,6 +544,37 @@ def fetch_profiles(rows, meta, now):
     write(STATE / "profiles.json", prof)
 
 
+# ---------- 52-week range: the high and low of a year of CoinGecko OHLC candles, cached for a week ----------
+def fetch_ranges(rows, meta, now):
+    """Look up the 52-week range of the most important coins that have none cached (or one older than RANGE_TTL_DAYS): RANGES_PER_RUN CoinGecko
+    requests at most per run, kept in state/crypto/range.json as {"BTC-USD": {"h": high, "l": low, "t": time}}. A refusal (rate limit, key) stops
+    the lookups for RETRY_MIN minutes; it never affects the snapshot."""
+    if RANGES_PER_RUN <= 0:
+        return
+    rm = meta.setdefault("range", {})
+    if rm.get("fail_t") and (now - parse_iso(rm["fail_t"])).total_seconds() < RETRY_MIN * 60:
+        return
+    rng = {s: e for s, e in read(STATE / "range.json", {}).items() if (now - parse_iso(e["t"])).days < 60}
+    todo = [s for s in sorted(rows, key=importance_key(rows))
+            if rows[s].get("id") and (s not in rng or (now - parse_iso(rng[s]["t"])).days >= RANGE_TTL_DAYS)][:RANGES_PER_RUN]
+    for n, sym in enumerate(todo):
+        if n:
+            time.sleep(2)                                        # keep the lookups a couple of seconds apart (CoinGecko's keyless limit is low)
+        data, st = get_json(f"{CG_BASE}/coins/{urlquote(rows[sym]['id'], safe='')}/ohlc", {"vs_currency": "usd", "days": "365"}, cg_headers(), tries=1)
+        if isinstance(data, list):                               # candles: [time, open, high, low, close]
+            hi = [x for x in (num(c[2]) for c in data if isinstance(c, list) and len(c) >= 4) if x]
+            lo = [x for x in (num(c[3]) for c in data if isinstance(c, list) and len(c) >= 4) if x]
+            rng[sym] = {"h": sig(max(hi)), "l": sig(min(lo)), "t": iso(now)} if hi and lo else {"t": iso(now)}
+            rm.pop("fail_t", None)
+        elif st == 404:                                          # CoinGecko has no chart for this id: try again in a while
+            rng[sym] = {"t": iso(now)}
+        else:
+            rm["fail_t"] = iso(now)
+            print(f"  coin 52-week range lookup refused (HTTP {st}); trying again in {RETRY_MIN} minutes")
+            break
+    write(STATE / "range.json", rng)
+
+
 # ---------- one run ----------
 def run(now=None, force=False):
     """Take one crypto snapshot and rebuild data/crypto.json. Returns 0 on success, 1 if nothing could be saved (the old numbers then stay on the page)."""
@@ -575,6 +610,10 @@ def run(now=None, force=False):
         fetch_profiles(snap["rows"], meta, now)
     except Exception as e:                                       # a failed website lookup must never lose the snapshot
         print(f"  coin website step failed ({type(e).__name__}); continuing")
+    try:
+        fetch_ranges(snap["rows"], meta, now)
+    except Exception as e:                                       # nor a failed 52-week range step
+        print(f"  coin 52-week range step failed ({type(e).__name__}); continuing")
     try:
         why.update({s: {**x, "k": "c"} for s, x in snap["rows"].items()}, now, STATE, importance_key(snap["rows"]), limit=WHY_MAX)
     except Exception as e:                                       # nor must a failed "why trending" step

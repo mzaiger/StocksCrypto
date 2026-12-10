@@ -45,6 +45,7 @@ Add them under **Settings > Secrets and variables > Actions**. ApeWisdom, CoinPa
 | `state/profiles.json` | Company website and market cap from FMP's company profile, remembered for 30 days (14 days if a company had no website) |
 | `state/why.json` | The "why trending" line for each stock and when it was written |
 | `state/indices.json` | The newest Yahoo quote for each index tile (level, change, previous close, open, high, low, 52-week range, quote time), refreshed every run |
+| `state/crypto/range.json` | Each coin\'s 52-week low and high (one CoinGecko request per coin, refreshed weekly) |
 | `state/trending.json` | When each stock first got on the board (without going off it), for the "35m ago" on the tile |
 | `state/crypto/` | The crypto half's own state: `snaps/`, `trending.json`, `profiles.json`, `why.json`, `meta.json` (see [Crypto](#crypto)) |
 | `requirements.txt` | `requests`, `tzdata`, `curl_cffi` |
@@ -88,7 +89,7 @@ Notes:
 | FMP | 3 (gainers, losers, actives) on the runs that read the lists (every run in the regular session, about once an hour at other times), plus up to 4 profile lookups and a few single quotes if the budget allows | about 130 for the lists plus the optional ones, capped by the script | 250 per day |
 | ApeWisdom | 1 for stocks (only on a run with a stock session) | 92 | none stated |
 | ApeWisdom (crypto list) | 1, on every run | 96 | none stated |
-| CoinGecko | 1 (the top 250 coins), plus up to `COIN_PROFILES_PER_RUN` (default 1) website lookup for a coin not cached yet | about 100 (96 runs, round the clock) plus the lookups while the cache fills | Demo key: 10,000 calls a month (this uses about 3,000 a month), 100 a minute. Keyless: about 5 a minute shared per IP address, not meant for scheduled polling. Free plan needs attribution (the page footer has it) |
+| CoinGecko | 1 (the top 250 coins), plus up to `COIN_PROFILES_PER_RUN` (default 1) website lookup for a coin not cached yet, and up to `COIN_RANGES_PER_RUN` 52-week range lookups for coins not cached this week | about 100 (96 runs, round the clock) plus the lookups while the cache fills | Demo key: 10,000 calls a month (this uses about 3,300 a month), 100 a minute. Keyless: about 5 a minute shared per IP address, not meant for scheduled polling. Free plan needs attribution (the page footer has it) |
 | CoinPaprika | 1, only on a run where CoinGecko refused | 0 on a normal day | keyless, 20,000 requests a month on the free plan |
 | Yahoo index quotes | 3 (cookie, crumb, one batch quote for the three indices and their three ETFs), plus up to 3 chart lookups only for an index the batch missed | about 280 | same unofficial feed as below |
 | Yahoo quotes | 3 (cookie, crumb, batch quote) plus up to 60 one-by-one lookups only for stocks the batch missed | about 280 to 7,000 | not published; about 2,000 per hour per IP is reported |
@@ -212,7 +213,7 @@ Coins are ranked like stocks: the same tabs (All, Gainers, Losers, Most Active, 
 | A coin's website (up to `COIN_PROFILES_PER_RUN` = 1 lookup per run until the cache is full, then remembered for 30 days) | CoinGecko's coin page | the same key |
 | The "why is it trending" line | Gemini, from Yahoo Finance / Google News headlines (see above) | `GEMINI_KEY` |
 
-**Get a CoinGecko Demo key.** CoinGecko says its keyless API shares a small rate limit per IP address (about 5 calls a minute) and is not meant for scheduled polling, and GitHub's runners share IP addresses, so without a key a run may be refused (HTTP 429). It then falls back to CoinPaprika, which works but has no CoinGecko ids (the CoinGecko link and the website come from earlier runs). A free Demo key avoids that: sign up at [coingecko.com/en/api](https://www.coingecko.com/en/api), create a Demo key in the developer dashboard, and add it as the repository secret `COINGECKO_KEY` (the workflow already passes it along). The free Demo plan is 10,000 calls a month, and this uses about 3,000. `python stocks.py check` says whether the key is set and what each source returned.
+**Get a CoinGecko Demo key.** CoinGecko says its keyless API shares a small rate limit per IP address (about 5 calls a minute) and is not meant for scheduled polling, and GitHub's runners share IP addresses, so without a key a run may be refused (HTTP 429). It then falls back to CoinPaprika, which works but has no CoinGecko ids (the CoinGecko link and the website come from earlier runs). A free Demo key avoids that: sign up at [coingecko.com/en/api](https://www.coingecko.com/en/api), create a Demo key in the developer dashboard, and add it as the repository secret `COINGECKO_KEY` (the workflow already passes it along). The free Demo plan is 10,000 calls a month, and this uses about 3,300. `python stocks.py check` says whether the key is set and what each source returned.
 
 **What gets on the board.** Of the top coins by market cap: the biggest 24-hour gainers and losers that moved at least `CRYPTO_MIN_MOVE`, the most traded by dollars in 24 hours, and the coins ApeWisdom's crypto list talks about. A coin on any of these lists is on the board, and the ranks on the tiles are counted among the coins that passed the filters:
 
@@ -281,6 +282,13 @@ Copied from the TrendingTopics approach. `why.py`:
 4. The prompt tells the model to use only the material it is given, to say so plainly when the headlines do not explain the move, and not to predict or advise. Nothing is written back if Gemini fails; the old line stays and the stock is asked about again on the next run.
 
 Lines are stored in `state/why.json` for 7 days and copied into `data/board.json`. The coins get the same treatment from `crypto.py` in a call of their own (at most `CRYPTO_WHY_MAX_PER_RUN` = 60 coins), with the 24-hour figures and a headline search for the coin's name plus "crypto"; their lines live in `state/crypto/why.json` and go into `data/crypto.json`. Without `GEMINI_KEY` the tiles just have no line. A line is only as good as the headlines found, so some will honestly say that no clear news was found.
+
+## 52-week range
+
+Every stock, coin and index tile shows its **52-week low and high**: the low on the left, the high on the right and a dot on the bar where the price sits. A price beyond either end (a new high or low today) moves that end, so the dot never falls off the bar.
+
+* **Stocks and indices:** the range comes with the quote that is already read every run (Yahoo's `fiftyTwoWeekLow` / `fiftyTwoWeekHigh`, FMP's `yearLow` / `yearHigh` when a quote comes from FMP), so it costs no extra requests. `data/board.json` carries it as `l52` and `h52` on each stock and index. A stock keeps its last known range when a run cannot read a new one.
+* **Crypto:** CoinGecko's price list has no 52-week range, so `crypto.py` reads one year of OHLC candles per coin (`/coins/{id}/ohlc?days=365`, one request per coin) and keeps the lowest low and highest high in `state/crypto/range.json` for a week. At most `COIN_RANGES_PER_RUN` (default 5 with a Demo key, 2 without) coins are looked up per run, the coins on the most rankings first, so a new board fills in over a few runs and afterwards costs about a dozen requests a day. `COIN_RANGES_PER_RUN=0` switches it off, `COIN_RANGE_TTL_DAYS` (default 7) sets how old a range may get, and a refusal pauses the lookups like the website lookups do (`CRYPTO_RETRY_MINUTES`).
 
 ## Notes
 
